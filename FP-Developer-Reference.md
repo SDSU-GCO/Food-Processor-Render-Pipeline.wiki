@@ -351,7 +351,7 @@ For moving shadow-casting lights, you'll want to apply the same steps as the cam
 For static shadow-casting lights, only the non-static objects have to be included.
 
 
-And to make things more challenging, if we want to multi-thread this, all our operations have to happen on lists (or native lists, which is a new Unity type for the jobs system) of structs which only contain value types (and all this data has to be stored in another struct inheriting from IJob). You'll have to use indices to refer back to the renderer Monobehaviours.
+And to make things more challenging, if we want to multi-thread this, all our operations have to happen on lists (or native lists, which is a new Unity type for the jobs system) of structs which only contain value types (and all this data has to be stored in another struct inheriting from IJob). You'll have to use indices to refer back to the renderer Monobehaviours (or lists that hold compacted renderer data).
 
 Spend some time drawing out how you want to manage the data structures, and take baby steps when writing the algorithms. It is ok to start with a single-threaded algorithm not dispatched by a C# job. 
 
@@ -382,6 +382,20 @@ We'll be using Unity's built-in culling system to handle UI. At that point, we'l
 I suggest having one person focus on the filtering and binning while the other focuses on the frustum culling.
 
 I haven't had the chance to practice with the C# Job system yet so I'll let you fish out your own information on how to use it.
+***
+
+### Goal 2.5 - Fun with stencils
+This is a little fun exercise to help ease the transition between massive data management and GPU stuff. We'll be making a really cool effect where one object will cut holes out of another. Depending on which goals have made significant progress so far, you might need a little bit of setup. 
+
+Our renderer needs some important data. It needs an 8 bit render bitmask that can ideally be configured in the editor as well as a boolean or two representing if the renderer is a mask caster or receiver. Bonus points if you let them have different masks for cast and receive (such that you can cut a hole out of another hole). 
+
+Mask casters should be rendered first for performance reasons. This might be set up elaborately in Goal 2 or you may need to make a quick secondary list to drop the casters into (and unregister and re-register (if enabled) within the OnValidate callback of the FP renderer component). 
+
+So lets talk depth and stencil tests. When drawing opaque 3D objects, objects write to something called a *depth buffer*, also referred to as the *z-buffer* since it is on the z axis in camera space. This keeps track of how far away an object is from the camera at a per-pixel level and thus can figure out if one pixel covers another. We can declare whether or not the depth test *passes* by setting a qualification test (<, <=, ==, >=, >). Depth is usually stored in 24 bits and is mapped pretty weird. But obviously computers would rather work in 32 bit blocks than 24 bits, so the GPU packs another buffer for the pixels known as the *stencil buffer*. 
+
+A stencil buffer does exactly what it sounds like, it can mask out which pixels can be drawn when depending on a multitude of variables. It can specify a single reference value that can be used in comparisons or written to when an object draws. But it has individual masks for reading and writing. You can choose from several different stencil comparison operations as well as what to do with the stencil value for every combination of z test passing or failing and the stencil test passing or failing. However, it is only when the depth and stencil tests pass that the object is drawn. For more info, search "stencil" in the Unity scripting references and see what you discover.
+
+Todo: Discuss algorithms as well as Unity stencils with command buffers caveats and potential solutions.
 
 ***
 
