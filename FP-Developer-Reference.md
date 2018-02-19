@@ -1,0 +1,401 @@
+## Food Processor Lighting Engine
+
+### Description
+Food Processor (abbreviated FP) is a Scriptable Render Pipeline (SRP) developed by GCO. Our goal is to build a powerful, yet flexible and easily extendable rendering system in order to meet the creative desires of the team. 
+
+#### Motivation
+Currently, Unity is developing (or has developed) two SRPs, Lightweight and HD. Lightweight is too limited to reach the visual quality desired, and HD is being tuned for consoles where the GPUs are often more powerful than the CPUs. However, our primary target is PC, both gaming and non-gaming computers. Non-gaming computers often rely on integrated graphics components. While integrated GPUs are not powerful, they support the latest graphics APIs (DirectX 12 and Vulkan). While past APIs such as DirectX 11 and OpenGL required driver optimizations for each game (which economically made no sense for integrated graphics), the latest APIs allow a lightweight driver to achieve near-maximal performance by giving more control the the game developers. Both AMD and Intel are in full support of this. This change makes targeting integrated graphics feasible while still maintaining spectacular image quality for higher-end systems. 
+
+#### Design Considerations
+Our main objective is to build a system that can scale down to integrated graphics without having to limit high-end visual quality or re-author our visuals for the lower-end hardware. We want to support hundreds of realtime lights and shadows as well as all of the volumetric visual effects, cinematics, and decals. But in order to make a minimalist version of this system work on low-end hardware, we need to take into account the problematic areas of rendering and mitigate their impact. Integrated graphics suffer from 4 major issues: slower clocks, less threads, low bandwidth, and less cache. However, they use modern architectures that allow for cohesive branching and compute to be effective unlike mobile GPU implementations. As such, our goals are to reduce the amount of texture sampling, reduce the number of heavy lightloop pixel shader invocations, and migrate as much of the work to the CPU as is reasonable.
+
+#### Implementation
+Our solution is heavily based off of the work of Hawar Doghramachi and Jean-Normand Bucci in GPU Zen V.01. The technique is referred to as Deferred+ and completely decouples geometry from surface information by storing only the screen-space geometry data in the GBuffers. This drastically reduces texturing overdraw (a problem with traditional deferred rendering) yet still benefits from reducing the lighting calculations to the visible pixels. However, where our approach differs is that we will be doing all culling, batching, and cluster light assignments on the CPU utilizing Unity's new C# job system. Because material information needs to be separated from the rendered objects, all objects have to be drawn via command buffers rather than through the traditional SRP API. This will likely be a major performance loss at first, but will improve with the addition of the burst compiler and will allow more aggressive LOD solutions and ECS design optimizations in the future.
+
+#### Features
+We hope to reach equal or superior rendering quality to Unity's HD pipeline. This includes:
+* Camera Relative Rendering
+    * Unlike HD, we can actually support this CPU-side
+* Lighting
+    * Lightloop with support for hundreds of lights (Clustered lighting)
+    * Area lights
+    * Light cookies
+    * Optimized shadowmap rendering for static lights 
+    * Contact shadows for main lights
+    * Volumetric lighting for all light sources
+* Decals
+    * Deferred override decals (cheap)
+    * Blended decals (via clusters)
+* PBR and NPR materials
+    * PBR surface types
+    * Subsurface Scattering
+    * Non-photo-realistic surface types (stylized)
+    * Unity's Shader Graph
+    * Texture array packing
+    * **Does not support layered multi-UV texturing!**
+* Unity's Post-Processing Stack V2 Integration
+* Course Pixel Rasterization 
+* Separate Stencil Buffers for geometry and materials
+    * Stencil buffer order-independent depth masks out of the box
+    * Stencil buffer portals and reflections
+    * Fresh stencil buffer for materials and post-processing
+* Enumerated culling classifications separate from Unity layers
+* May eventually support n-1 rendering
+* Supports completely custom renderer types 
+* Async computer support optimizations
+    * Volumetric lighting
+    * GPU skinning
+    * Particle simulations
+    * Procedural skeletal animations (like trees in wind)
+
+#### Limitations
+There are some downsides to this system that should be made note of.
+* Only one UV channel supported for materials
+    * All other textures need to be sampled in geometry pass and stored in GBuffer (lightmaps do this)
+    * Detail textures are really tough (except when triplanar texturing is used). Possible solutions:
+         * Volume-encoded UVs (tough to author, but completely eliminate problem and reduce bandwidth)
+         * Dependent UV texture (untested)
+         * Re-rasterize nearby objects (similar to clustered forward with depth prepass)
+    * Splat particles can't work in lightmap space
+* No MSAA (used for course pixel rasterization instead)
+* Not great out-of-the-box performance for consoles (may improve in time)
+* No Unity native occlusion culling support (anyone want to build a Unity shader-compatible rasterizer out of C# job system?)
+
+***
+
+### API
+Nothing here yet! (Coming Soon™)
+***
+
+### Milestones
+#### Phase 1 - Get our feet wet.
+* `[100% Complete]` **Goal 1: Create a simple custom render pipeline and renderer.**
+
+   * Build a simple _Scriptable Renderer Pipeline_(SRP) which clears the camera and loops through all of the custom renderers in the scene and draws some value (likely a constant color) associated with the custom renderer on the objects. Use command buffers for the rendering.
+   * Build a custom mesh renderer that adds itself to the global list during `OnEnable()` and removes itself during `OnDisable()`. It requires Unity's mesh renderer component.
+
+#### Phase 2 - Core algorithms.
+* `[0% Progress]` **Goal 2: Write a naive C# frustum culling job and a debugging system.**
+
+   * Utilizing the Unity C# job system, design and create a C# frustum culling job and a debugging system to accompany it.
+   * Write filtering jobs that will separate renderers into several different queues based on a Queue Mask, static vs dynamic, and a Layer Mask (or pre-filter them into separate global lists which might be a win if this data is constant).
+
+* `[0% Progress]` **Goal 3: Develop a Multi-pass system.**
+
+   * Pass 1. Draw the G-buffer.  
+   * Pass 2. Encode materials into the depth buffer.  
+   * Pass 3. Draw the material properties. (Draw a basic unlit texture)  
+
+* `[0% Progress]` **Goal 4: Produce a *light-list* and assign it to clusters.**
+
+   * Create a custom light component that is added to a global list.
+   * Create a global buffer for two types of lights: non-clamped light (Directional Light) and clamped light (Clamped Directional Light, Point Light, Spot Light, Area Light, Line Light, ect.)
+   * Create a starting offset 3D buffer for the clusters.
+   * Create the cluster linked list of light indices. Bonus points if the lights are consecutive in a cluster.
+
+#### Phase 3 - Features we can add as we want them. Steal this from Unity as much as possible.
+* `[0% Progress]` **Goal 5: Add proper shading and lighting calculations for opaque objects.**
+
+   * Implement PBR Standard.
+   * Implement PBR Anisotropic.
+   * Implement PBR Clear Coat.
+   * Implement PBR Transmission.
+   * Implement PBR Subsurface Scattering (Split Lighting).
+   * Implement PBR Irridescence.
+   * Implement Cel Shaders.
+   * Support Shader Graphs and/or surface shaders to feed the above shading models.
+
+* `[0% Progress]` **Goal 6: Add shadow support.**
+
+   * Generate static shadow atlas.
+   * Render directional light (non-clamped) shadow cascades for dynamic objects (or everything if the light moved).
+   * Render clamped light shadows for dynamic objects (or everything if the light moved). Associate this per visible light rather than all lights in scene.
+
+* `[0% Progress]` **Goal 7: Add Light Cookies support.**
+
+   * Generate 2D cookie atlas.
+   * Generate 3D cookie atlas.
+
+* `[0% Progress]` **Goal 8: Add transparent object support.**
+
+   * Use a set of forward passes for transparency.
+   * Note this does not include alpha testing.
+   * Add distortion support.
+   * Add shader models which take advantage of transparency properties.
+
+* `[0% Progress]` **Goal 9: Add post-processing support.**
+
+   * Render out required properties such as normals and reflection strength and motion vectors.
+   * Fill in Post Processing Stack callback parameters.
+
+* `[0% Progress]` **Goal 10: Add decal support.**
+
+   * For non-blending decals, draw the decal to the GBuffer after the opaque pass. 
+   * For blending decals, store in a clustered acceleration structure (cheese structure).
+
+* `[0% Progress]` **Goal 11: Optimize Everything.**
+
+   * Use a Bounding Volume Hierarchy or mega-voxel structure for culling.
+   * Implement some form of occlusion culling.
+   * Add instancing renderers.
+   * Add offscreen low res particles support.
+   * Add LOD renderers.
+   * Add custom renderer types and hooks.
+
+* `[0% Progress]` **Goal 12: Add Global Illumination and ambiance support.**
+
+   * Use either Enlighten lightmapping or voxel cone tracing for GI.
+   * Add volumetric effects such as atmospheric scattering.
+   * Add procedural skybox with cloudscapes.
+
+
+***
+
+### Goal 1 Details
+The first place you need to go to is here: [Basic Render Pipeline](https://github.com/Unity-Technologies/ScriptableRenderPipeline/blob/master/TestbedPipelines/BasicRenderPipeline/BasicRenderPipeline.cs)
+
+Notice that there are three classes in this particular C# file. The first is `BasicRenderPipeline` inheriting from `RenderPipelineAsset`. RenderPipelineAsset inherits from `ScriptableObject`, which means it is an asset type and we can create instances of it in the project folder. This class has two jobs: store predefined settings and generate class instances that drive the rendering and lighting.
+
+So what kind of settings can this RenderPipelineAsset hold? It can hold the number of clusters the screen is divided into, or it could hold the number of waffles in a tile. It may hold the max number of lights that can be viewed at once, the max number of indices to lights that can be stored in the Cheese structure, the number of lights that are allowed to cast realtime shadows, the max number of cookies, the max number of decals in the Cheese structure, MSAA sampling mode, default shaders and materials, you get the point. If not, here is an example that has some of these things: [Lightweight Pipeline Asset](https://github.com/Unity-Technologies/ScriptableRenderPipeline/blob/master/ScriptableRenderPipeline/LightweightPipeline/LWRP/Data/LightweightPipelineAsset.cs)
+
+The second thing you'll see in the BasicRenderPipeline is some code that allows for the creation of the asset using a menu item. This has a hardcoded path. You can see how LightweightPipeline does it where it adds an icon and allows the user to edit the name, and then once the name editing is done, the actual asset is created. In that case, all the code regarding LightweightPipelineResource does not apply. 
+
+So your first challenge is to create our lighting engine branding. HDRenderPipeline is already taken, so come up with a name for our render pipeline as {CustomName}RenderPipeline. 
+
+Second, you need an icon that brands our render pipeline. Find a square image (like a 512x512) and import it into your Unity Project wherever it makes sense.
+
+Third, create a new script named {CustomName}RenderPipelineAsset. Edit this script to include a namespace (you can make it an extended namespace if you like) and make the class inherit from RenderPipelineAsset. Include the following code at the top:
+```csharp
+using UnityEngine;
+using UnityEngine.Experimental.Rendering;
+#if UNITY_EDITOR
+using UnityEditor;
+using UnityEditor.ProjectWindowCallback;
+#endif
+```
+
+First add a public color field to the class.
+
+Now add some code that will add a menu and create an asset. The menu should be at "{CustomName} Rendering/Create/Render Pipeline Asset". You'll need to wrap it in a `#if UNITY_EDITOR #endif` block. After you get that working, your next step is to create the asset the fancy way. First, fetch your icon using the following:
+`var icon = EditorGUIUtility.FindTexture({string of your icon name});` Then use:
+`ProjectWindowUtil.StartNameEditingIfProjectWindowExists(0, ScriptableObject.CreateInstance<{Some inner class name that inherits from EndNameEditAction}>(), "{Default Asset Name}.asset", icon, null);`
+
+I'll let you figure out from the example how to write the EndNameEditAction inheriting class. The steps in the Action override that you need are: Create Instance, Initialize the color of the instance, create asset, and call `ProjectWindowUtil.ShowCreatedAsset({instance});`
+
+Now that that's done, you should be able to create and delete these assets in the project window in Unity. However, you'll notice the icon doesn't stick. To make the icon stick, select the script, and click on the C# icon. The "other" option will let you select the icon. It will change the icon of the C# script, as well as all the assets the script produces.
+
+Everything that we have done so far works for any ScriptableObject, not just RenderPipelineAsset types. So let's get into building a custom render pipeline!
+
+Create a script called {CustomName}RenderPipeline. Add the same namespace as the previous script and use the UnityEngine.Experimental.Rendering namespace as well as the UnityEngine.Rendering namespace. This class will inherit from `RenderPipeline`. 
+
+Unlike the asset, a RenderPipeline is a runtime-only class. Our asset can actually create several of them and swap between them if we want it to, but we won't because these RenderPipeline classes can reserve quite a bit of memory, especially VRAM. 
+
+Now the coolest thing about RenderPipeline classes is that we actually get to define their constructor and destructor! So let's take advantage of that constructor. We'll use it to get a reference back to the asset and read its values. Add a private reference field, and then request the asset in the constructor. Then inside the constructor, assign the field. 
+
+Let's head back to {CustomName}RenderPipelineAsset.cs. This is our factory of our custom RenderPipelines, so we want to be able to create our custom RenderPipeline from here. Look back at `BasicRenderPipeline.cs` and see if you can't figure this one out!
+
+Got it?
+
+Good.
+
+Now let's get into some rendering! To start, we need to attach our asset to Unity so it knows to create our pieplines. Edit->ProjectSettings->Graphics is where we need to go.
+
+Our next step is to override the `Render` method. Here's the documentation for this: [RenderPipeline.Render](https://docs.unity3d.com/2017.3/Documentation/ScriptReference/Experimental.Rendering.RenderPipeline.Render.html)
+
+The first thing we need to do is call the base class Render method. This just does some validation for us. After that, we get to do what we want. You may have noticed that BasicRenderPipeline delegates all the rendering to a static class. If we were drunk, we could delegate our rendering to a MonoBehaviour attached to a rock at the bottom of the lake in World 1. But we're going to try to keep our code close to home and not deal with a pasta mess.
+
+Your next challenge is to clear all of the cameras render to the color chosen in the asset. To do this, you need to employ the power of a `CommandBuffer`. Documentation here: [CommandBuffer](https://docs.unity3d.com/2018.1/Documentation/ScriptReference/Rendering.CommandBuffer.html)
+
+However, this is a class, which means it is a reference type. That means that when we destroy them or let them go out of scope, we accumulate garbage that our garbage collector has to deal with. Since CommandBuffer instances can be reset, we could cache them, but then we have to pass these references all over the place and keep track of them in three different places (fields, constructors, and methods using them). YUCK! 
+
+The better solution is something called pooling, and fortunately Unity already figured this one out for us. Copy [this script](https://github.com/Unity-Technologies/ScriptableRenderPipeline/blob/master/ScriptableRenderPipeline/Core/CoreRP/CommandBufferPool.cs) into your project. It is a static class, so call `CommandBufferPool.Get("Optional argument to name your shiny new CommandBuffer")` when you need a CommandBuffer and call `CommandBufferPool.Release({your CommandBuffer variable}) when you are done with it.
+
+To get a better understanding of what we will be doing next, you need to understand Command Queues. Command Queues are a set of instructions stored in a queue that will get executed later on. `ScriptableRenderContext` and CommandBuffer are both command queues. Calling most methods to them simply adds a command to their queue. And CommandBuffers can even be cleared with `Clear()`. What is important to note is that adding an `ExecuteCommandBuffer` command copies the contents of the CommandBuffer to the ScriptableRenderContext, so it is safe to dump the contents of a CommandBuffer immediately afterwards. CommandBuffers are automatically cleared when released to the pool and are always empty when fetched from the pool.
+
+The other thing to know about is render targets (essentially GPU pixel outputs, be it texture or monitor display). The is only one active render target (or array of render targets) a GPU can process at a time, so we often have to switch targets before executing anything. 
+
+So to clear the cameras to a background color, you need to do the following for each camera: `SetupCameraProperties` (the method handles setting the active render target to the camera's), clear the active render target to the desired color using a CommandBuffer, and attach the CommandBuffer to the ScriptableRenderContext. Don't forget to submit your context when you are done!
+
+Did you get it working? Can you change the background color by changing the color value? Sweet!
+
+Alright. Ready to get that custom renderer Monobehavior? Make that script, tell it to execute during edit mode, and require it to have a MeshRenderer. Store the MeshRenderer as a property with a public get private set during OnEnable. Then in the {CustomName}RenderPipelineAsset, create a public static list of your custom renderers. Each custom renderer component should add itself to that static list during OnEnable and remove itself during OnDisable. 
+
+During rendering, you'll be able to fetch these along with the cached MeshRenderers where you can find the material. You'll need to use pass at index 0 and your materials should use an unlit color shader, and all rendering should be done using CommandBuffers. For this unlit color shader, you can use the one below, but make sure to change the name of the RenderPipeline as noted in the comments.
+
+```shaderlab
+//Update your path name for selecting the shader here
+Shader "YouForgotToGiveThisShaderAPathName/Unlit Opaque Color"
+{
+    Properties
+    {
+        _Color("Tint", Color) = (0.5, 0.5, 0.5)
+    }
+
+    
+
+    SubShader
+    {
+        //Update to use your render pipeline. It should be named after the runtime class (LightweightPipeline), not the asset (LightweightPipelineAsset)!
+		Tags { "RenderType" = "Opaque" "RenderPipeline" = "YouForgotToUpdateTheNameOfYouRenderPipelineHere"}
+		
+		Pass
+        {
+            //Lightmode is the shader pass name
+			Tags { "LightMode" = "Base" }
+            HLSLPROGRAM
+            #pragma multi_compile_fog
+            #pragma vertex Vertex
+            #pragma fragment Fragment
+
+			#include "UnityCG.cginc"
+
+			half3 _Color;
+
+			struct Attributes
+			{
+				float4 position : POSITION;
+			};
+
+			struct Varyings
+			{
+				float4 position : SV_POSITION;
+			};
+
+			Varyings Vertex(Attributes input)
+			{
+				Varyings output;
+				output.position = UnityObjectToClipPos(input.position);
+				return output;
+			}
+
+			half4 Fragment(Varyings input) : SV_Target
+			{
+				return _Color;
+			}
+
+            ENDHLSL
+        }
+    }
+}
+```
+
+If you manage to finish all that, your next step is to clean up the code and project file structure. Then commit this to GitHub as a new branch named {CustomName}_2017_3.
+***
+
+### Milestone 2 Details
+It's time to start implementing the core algorithms. We're going to switch gears towards the Unity 2018.1 beta to help us out. Start by installing the Unity Hub Beta. This is a cool tool for managing multiple different versions of Unity. Afterwards, we can install the Unity 2018.1 beta directly through the Hub. This is going to take a while, so there's a few things you should do while you are waiting. The first is to clean up the code and rename your scripts appropriately to whatever is the name of your custom render pipeline. This is mandatory, or else I'm not going to be able to tell you if your code looks right or not. Second, you can check out this link: [Assembly Definition Files](https://docs.unity3d.com/Manual/ScriptCompilationAssemblyDefinitionFiles.html) Eventually we will want to get this working, but our codebase isn't big enough yet to matter. Up to you if you want to get it working now or later. The third thing you can do is read all the way through the next few goals, so that it becomes apparent what will or will not be discussed and why you are doing the things you are about to do.
+
+**The following single paragraph is outdated. The project was upgraded to 2018.1 rather than recreated and the dependencies were added via Unity's Package Manager. **
+Once the installations complete, we are going to create a new project via the Hub for the 2018.1 beta using the Lightweight (non-VR) preset/template/starter/Whatever they call it when you get to this step. This template is going to set up a bunch of stuff we care about, along with some stuff we don't. Once the project opens, you'll probably want to create a new scene right away, so go ahead and do so. Afterwards, you can start migrating some of your C# files. You want have to migrate CommandBufferPool because that was included in this template (along with all of the Core SRP scripts).
+**End outdated info.**
+
+Make sure things are still working. Odds are, there's a few things that are broken.
+
+1. Icons don't show up in the scene view.
+
+Add the following into your camera rendering loop:
+```csharp
+#if UNITY_EDITOR
+                // Emit scene view UI
+                if (camera.cameraType == CameraType.SceneView)
+                    ScriptableRenderContext.EmitWorldGeometryForSceneView(camera);
+#endif
+```
+
+2. You get errors regarding supported rendering features.
+
+In your RenderPipeline constructor, create a new instance of [SupportedRenderingFeatures](https://docs.unity3d.com/2018.1/Documentation/ScriptReference/Experimental.Rendering.SupportedRenderingFeatures.html), fill it out (false and none for probably everything, we'll enable these features later down the line), and assign it to the `active` static property.
+
+All set now? Good! Let's talk about performance and performance targets. We are currently targeting PC, where either everything is strong (gaming computers), or the CPU is way better than the GPU (integrated graphics). Consoles are usually the other way around, but we won't worry about them for now. There's a couple of simple solutions to that problem.
+
+So in our game, we want to remove as much work from the GPU as possible, and then when we have a good GPU to work with, we can add all sorts of extra effects. These include particle lights, wind blowing in trees (with more accurate physics), more moving shadowed lights, ect. 
+
+Our algorithm limits the amount of times we do all the heavy texturing and lighting calculations to the bare minimum. However, to do this we have to write a large amount of data per pixel per every visible triangle we draw. Right now that's 128 bits + 32 bits for Unity's native GI solution + 32 bits for detail texture UVs. We could potentially get this down to 96 bits using Volume Encoded UVs and Voxel GI, but we'll discuss that later once we have a better idea of what kinds of models people make and what kind of texturing quality we desire.
+
+However, the GPU can't figure out which triangle pixel is the topmost until we run it through the vertex shader and rasterize it. On high end GPUs, this doesn't matter at all because of Async Compute allows the idle math units to chomp down numbers while the rasterizer does its thing. But on the low end? That rasterizer isn't going to keep up at 30 frames per second for a scene with 500 million polygons!
+
+We can drastically reduce the number of polygons we process by reducing the number of objects we draw. Most of the objects in our 3D view can't be seen by the camera anyways, so we can skip those without any visual difference. We call this "culling". There's two types of culling: View Frustum Culling and Occlusion Culling. We can do this on the CPU on a per object basis. It don't have to catch everything. As long as we don't cull anything that should be visible, we are fine. As such, we'll take as many shortcuts as we can to make this task simple for the CPU. 
+
+We extend this concept even further for lights, in which we only want the lights affecting the clusters to be taken into account. There's not a huge number of lights, so it would actually be faster to calculate the light assignment on the GPU assuming each cluster had it's own array, but we would also be limiting ourselves to a maximum number of lights per cluster and wasting a lot of VRAM. Or we could pack it all into a linked list, but that can be slow on a GPU whereas CPUs are pretty fast at that. For now we'll assume our bottleneck is the GPU and put our light assignment algorithm on the CPU. 
+
+So ultimately, Goals 2 and 4 are really just CPU math data problems not at all different from physics, flocking systems,  Minecraft's block behavior system, Breath of the Wild's large open world object management, or procedural generation. 
+***
+
+### Goal 2
+This goal states out two components: cull and classify. We eventually need several lists of visible objects for the different stages of rendering. We want to separate the opaque objects from the transparent objects. And cutouts are in their own class. We also want to group objects together by material, and distinguish between static and moving geometry. We could pre-filter many of these things by having the renderers add themselves to separate lists from the start, but some of the objects might show up in more than one list, like a glass window on a building making the building have both opaque and transparent parts. So do we cull a master list that contains lists of indices to all the duplicates in the other lists? Don't forget we have to add and remove renderers from these lists at runtime as GameObjects are enabled and disabled. Did you follow that? If so, I will tell you to use a stack to keep track of indices that are empty when elements are removed (by assigning null) so that you aren't shifting items around. Otherwise I think you see this is a fairly complicated problem. Let's break down the rules:
+
+First, we need to talk about state changes. Basically, if we have two sets of objects, one with material A and one with material B, it is faster to draw all the A objects and then all the B objects than to alternate. This is due to the "state change" or the instructions of what and how to draw, changing between every draw call wasting time on both the CPU and GPU. If we have the same mesh with the same material, we can just repeat draw it several times at different locations in one go. We call this "instancing". But there's also a trick we can use for objects that don't move. If all the objects share the same material (even if the mesh data is different), then we can group them together as a single mesh and just draw ranges of triangles rather than the full mesh. We call this "static batching". However, at the same time we want to be drawing objects closer to the camera first because depth testing can save pixel shader invocations. And now this got really complicated again, as we have a lot of materials with a lot of textures and colors and sliders that we want to group and sort and batch and match.
+
+Except we don't.
+
+We actually only have a few materials. Why? Because we are deferring all of the "material" properties that describe the surface coloring. When we draw the initial geometry, all we care about is the vertex data and what modifications we do to it. Truth is, most of our objects do one of the same 3 or 4 things to the vertex data. So theoretically, we could pack all of our static objects into one giant mesh and draw 80% of our scene in one draw call, just submitting the ranges of the mesh we want to draw in an array. Except Unity is stupid and doesn't expose the multi-draw API that would let us do exactly that. If you want you can go pester Unity on the forums about adding mesh multidraw support for custom static batching. But for now we'll stick to just submitting one triangle range at a time. It will still be fast as we won't be changing the mesh buffer between draws.
+
+There's one other aspect we should take into account, and that is draw order of visual effects. We might want to draw holes or portals or mirrors or silhouettes of a character otherwise occluded. I'll go into more details on how we can do these things in Goal #3, but for now we need to know that we'll need a group of objects called masks which will render before anything else. 
+
+So with all this in mind, what do we need to cull, sort, and classify? And what can we pre-filter?
+
+Well, for one, an object can only be static or dynamic, so we can easily pre-filter that. An object also either has bone animations or doesn't. And the ones that do are always dynamic.
+
+Each camera needs to perform frustum culling and may also cull based on layers.
+
+Masks need to be extracted first, as each mask could potentially activate another camera.
+
+You'll need to separate the objects based on their transparency settings. Opaque, Alpha-Tested Cutout Opaque, Early Transparency, and Late Transparency.
+
+For each transparency group, you will want to separate objects by static batches and by instanced meshes.
+
+For opaque and alpha-tested opaque, you'll want to sort the renderers in closest-to-camera to farthest-from-camera within their batches and instances (as well as the leftovers). The two transparency stages are sorted farthest to closest.
+
+For moving shadow-casting lights, you'll want to apply the same steps as the cameras.
+
+For static shadow-casting lights, only the non-static objects have to be included.
+
+
+And to make things more challenging, if we want to multi-thread this, all our operations have to happen on lists (or native lists, which is a new Unity type for the jobs system) of structs which only contain value types (and all this data has to be stored in another struct inheriting from IJob). You'll have to use indices to refer back to the renderer Monobehaviours.
+
+Spend some time drawing out how you want to manage the data structures, and take baby steps when writing the algorithms. It is ok to start with a single-threaded algorithm not dispatched by a C# job. 
+
+So to summarize, you'll need to filter the following data:
+1. Render Layer (a 32 bit bitmask)
+2. Render Mask
+3. Opacity Stage (Opaque, Cutout, Early Transparent, Late Transparent)
+4. Renderer Type (Mesh, Skinned Mesh, Particle System, Line)
+5. Renderer Mobility (Static, Dynamic)
+6. Vertex Material
+7. Static Batch 
+8. Instancing Mesh
+
+What about UI? I'll get to that later. But first, let me give you some more details about culling.
+
+First, let's define the difference between frustum culling and occlusion culling. Frustum culling checks what would be theoretically visible in the camera view if everything was partially transparent. Occlusion culling checks what objects are completely hidden by other objects in the camera view. 
+
+Occlusion culling is an interesting topic. Some games do it completely on the CPU, others do it completely on the GPU, some do a mix. Some games make use of the previous frame's rendering to get a close starting guess, but this breaks whenever the camera teleports or moves quickly. Unity uses an middleware called Umbra to do occlusion culling. Umbra does it's work by building a visibility acceleration structure for static objects, constructing optimized occlusion meshes, and then CPU rasterizing these occlusion meshes into a low-res buffer to check occlusion. It is honestly a pretty slick system. However, Unity does not expose enough API for us to use it in our own culling, and Unity does not give us the list of Renderers after doing its own culling, which we need to extract the materials. So there's a second thing to bug Unity about on the forums. Oh well. Unity occasionally borks the Umbra integration anyways. Long story short, we can implement it later if we feel like it. Keep your eyes open for algorithms!
+
+But now let's talk about frustum culling, the type of culling nearly every game uses because it is simple and effective. But rather than me introduce to you some concepts, I'll let this video do it: [Video Link](https://www.youtube.com/watch?v=4p-E_31XOPM)
+
+Instead, I'll just point out some cool optimizations. First off, Unity uses world-space axis-aligned bounding boxes. You can fetch these from the Unity Renderer component. The camera frustum culling planes can be fetched from ScriptableCullingParameters. You'll have to set up a CullResults with the camera to get these. You can use the normal of the plane to determine which point of the bounding box to test. You can look up the algorithm and figure out how to optimize it. Another optimization is that if an object fails a plane test, it is most likely going to fail that same plane test. So you can cache it in the renderer Monobehaviour for each culling frustum and get a bunch of early outs. There's other tricks and papers you can read if you wish to get the most performance out of the algorithm. Lastly, using a bounding volume hierarchy might offer some massive speedups for eliminating several objects in a single check. But maintaining the BVH for non-static objects could be tricky.
+
+What about UI, lights, decals, probes, ect?
+
+We'll be using Unity's built-in culling system to handle UI. At that point, we'll also have the choice of whether or not we want Unity to cull the lights and probes or if we should do them ourselves. This is because unlike renderers, Unity exposes these after culling in the form of C# lists. We'll have to do our own culling for decals. Decals, lights, and probes will all need further processing in Goal #4.
+
+I suggest having one person focus on the filtering and binning while the other focuses on the frustum culling.
+
+I haven't had the chance to practice with the C# Job system yet so I'll let you fish out your own information on how to use it.
+
+***
+
+### Background
+* Forward Rendering
+* Deferred Rendering
+* Tiled Rendering
+* Clustered Rendering
+* Deferred Texturing with Clustered Lighting
+* Job System
+***
+
+### Terminology
+ * **Waffle:** Group of threads in lock-step.  
+ * **Salad Pass:**  The texturing and the shading pass.  
+ * **Cheese Structure:** Clustered Light Acceleration Structure.
+***
