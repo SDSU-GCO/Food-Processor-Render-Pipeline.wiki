@@ -236,42 +236,42 @@ Shader "YouForgotToGiveThisShaderAPathName/Unlit Opaque Color"
     SubShader
     {
         //Update to use your render pipeline. It should be named after the runtime class (LightweightPipeline), not the asset (LightweightPipelineAsset)!
-		Tags { "RenderType" = "Opaque" "RenderPipeline" = "YouForgotToUpdateTheNameOfYouRenderPipelineHere"}
+	Tags { "RenderType" = "Opaque" "RenderPipeline" = "YouForgotToUpdateTheNameOfYouRenderPipelineHere"}
 		
-		Pass
+	Pass
         {
             //Lightmode is the shader pass name
-			Tags { "LightMode" = "Base" }
+	    Tags { "LightMode" = "Base" }
             HLSLPROGRAM
             #pragma multi_compile_fog
             #pragma vertex Vertex
             #pragma fragment Fragment
 
-			#include "UnityCG.cginc"
+	    #include "UnityCG.cginc"
 
-			half3 _Color;
+	    half3 _Color;
 
-			struct Attributes
-			{
-				float4 position : POSITION;
-			};
+	    struct Attributes
+	    {
+		float4 position : POSITION;
+	    };
 
-			struct Varyings
-			{
-				float4 position : SV_POSITION;
-			};
+	    struct Varyings
+	    {
+		float4 position : SV_POSITION;
+	    };
 
-			Varyings Vertex(Attributes input)
-			{
-				Varyings output;
-				output.position = UnityObjectToClipPos(input.position);
-				return output;
-			}
+	    Varyings Vertex(Attributes input)
+	    {
+		Varyings output;
+		output.position = UnityObjectToClipPos(input.position);
+		return output;
+	    }
 
-			half4 Fragment(Varyings input) : SV_Target
-			{
-				return _Color;
-			}
+	    half4 Fragment(Varyings input) : SV_Target
+	    {
+		return _Color;
+	    }
 
             ENDHLSL
         }
@@ -395,8 +395,53 @@ So lets talk depth and stencil tests. When drawing opaque 3D objects, objects wr
 
 A stencil buffer does exactly what it sounds like, it can mask out which pixels can be drawn when depending on a multitude of variables. It can specify a single reference value that can be used in comparisons or written to when an object draws. But it has individual masks for reading and writing. You can choose from several different stencil comparison operations as well as what to do with the stencil value for every combination of z test passing or failing and the stencil test passing or failing. However, it is only when the depth and stencil tests pass that the object is drawn. For more info, search "stencil" in the Unity scripting references and see what you discover.
 
-Todo: Discuss algorithms as well as Unity stencils with command buffers caveats and potential solutions.
+So about making holes, lets start with the simple case where holes can't cut holes into other holes. Essentially, casters can't be receivers at the same time. 
 
+The casters are rendered first (unless you isolate the receivers as well from the don't cares, see next paragraph), with a stencil reference of 255 and a write mask matching the casting render bitmask. They write the stencil with *replace* only if they pass the depth test.
+
+The meshes that have no bits in the bitmask (normal objects) will simply zero out all 8 stencil bits if they pass the depth test. Additionally, these could be rendered before everything else with the stencil completely disabled, which might be better for performance. 
+
+The receivers are tricky, as how they behave changes depending on several pass/fail factors. In the case that a receiver fails the depth test, nothing should happen to the stencil. This is the *keep* case. Otherwise, we have to play some trickery. The receiver needs to clear out the stencil bits for the holes it isn't affected by since it will now be covering them up (think tree leaves waving over the ground from a higher-altitude camera), but it needs to leave all the bits alone if it fails the stencil test since it won't actually exist at that pixel. At the same time, if just 1 of the bits fails, then the stencil test needs to fail.
+
+Here's how to do it: Set the reference to 0, set the read mask to the receive bit mask, and make the pass condition *equal*. Then, bitwise invert the receive bit mask and set that as the write mask. Only if the depth test passes and the stencil test passes should the stencil be modified. The two options for modification are *replace* and *zero* which are effectively the same. 
+
+Cutting holes into other holes is a little more complicated, but I will leave that as an exercise for you. You might need a pre-pass in which you clear the stencil buffer to all 1s to start with.
+
+So how do we get these into code? Well unfortunately, stencils in Unity have to be written in the shaders rather than C# in Unity. I think Unity was trying to be clever by doing this, but it ended up making things quite backwards. They fixed in in SRPs, but you can only set it when using Unity's built-in culling, not the way we are doing our drawing. But fortunately, we can do some clever shenanigans to set this up cleanly using something called **MaterialPropertyBlocks**. What these things do is allow us to override some of the material properties for a single renderer without reloading or duplicating the whole material. We can use these to drive our stencil properties from C#, as long as we set up the properties in shader code first. So let's look at our very simple shader first (or this can be done to the g-pass shader if Goal #3 is that far).
+
+At the top we have the `Shader` declaration followed by the menu path. Just below that is the `Properties` block. This is kinda like the `public` fields of a MonoBehaviour in that these are values that by default show up in the Unity inspector. In fact, you can even add MaterialPropertyDrawer attributes to the properties to make things become exponential sliders or not show up in the inspector. There's all sorts of inputs you can add to these. You can read about them here: [Shader Properties](https://docs.unity3d.com/2018.1/Documentation/Manual/SL-Properties.html)
+
+Next up is the `SubShader` block. There's only a couple of useful things we actually put directly inside this block. The first is we specify the type of transparency features as well as the SRP we are using. We can also set the `PreviewType` to be something other than a sphere (assuming the unlikely that that feature works when you are working through this). In addition, an `LOD` value can be given (outside of the tags block without quotes). We can set up different SubShaders for different LOD levels and lower the maximum LOD level allowed for weaker hardware through C#. 
+
+Inside the SubShader block we see one or more nested blocks called `Pass` blocks. At first, we can specify in the tags either the lightmode or the pass name. At the time of writing this, I haven't figured out which we'll need to use when rendering with CommandBuffers. But that's where it will go.
+
+Underneath the name is where we can set up the stencil, depth test functions, and color alpha blending settings. In the example shader, these are omitted and left to defaults. We'll come back to this.
+
+Next, we see the `HLSLSPROGRAM` block. Everything underneath this until `ENDHLSL` is hlsl code, which is very much C-like. If you look on the internet, you might see "CG" replace "HLSL" in these contexts. They are almost identical, to the point where I probably couldn't tell you the differences. We use hlsl because it is modern and Microsoft actually has pretty good documentation.
+
+Right off the bat, we see our main pre-processor directives. One of those is a multi_compile_fog that shouldn't be there. But multi_compile type statements are used to make different shader variations. Essentially, we can define several pre-processor keywords and choose which ones are active for the shader at runtime. This creates "variant" copies of the shader though so it should only be used where the cost of swapping shaders is worth the optimization. More often, we'll use these to define features that can be enabled or disabled in the game's graphics settings (shadows, GI, volumetric lighting, detail textures, ect.). A directive missing from the example is a `#pragma target 5.0` directive. This says what kind of graphics hardware and API are required for the shader to work. We'll be using some pretty advanced tech so we set this value to the highest to start with. We can pull these numbers back if we need to. But for now, we are pretty safe for Windows for anything Ivy Bridge or higher. Not sure where MAC support is at yet. After that, we define our shader functions. In this example, we only use vertex and fragment shaders, but we could add geometry and tessellation stages too. And then we have our includes. We'll be defining our own includes as well as including things from a shader library, but for now we are just using an include built right into Unity's engine.
+
+Afterwards, we define a global variable that has the same name as the property. This is the actual variable Unity will be writing into right before our shader is run. We call such a variable a **uniform** as it is the same for all threads running the shader with the current material settings.
+
+Next, we define some IO structures. The first is the `Attributes` struct. The name could be anything. But what this one defines is the vertex data that our vertex shader needs. Inside, we define our data types, variable names, and then there's that colon and all caps word. We call that a **SEMANTIC** and it tells Unity what to put into the variable so that we can name the variable whatever we want. It may seem weird at first, but it is kinda cool. In our case, we want the 3D position (which is actually a float4 because of perspective correction math) but don't need anything else. We could have asked for the TANGENT, NORMAL, vertex COLOR, or uvs TEXCOORD0 - TEXCOORD3 and possibly more. The second struct defines the data that gets output by our vertex shader, interpolated, and sent to the fragment shader. Here the important semantics are SV_POSITION, and TEXCOORD0 - TEXCOORD31. If you need all 32, I'm guessing you are doing some either incredibly optimized or just plain wrong. Note that despite having the same name, the varyings TEXCOORD values can be used for just about anything. 
+
+Now we are at our vertex shader. It does one thing, call a Unity-defined function that multiplies our vertex position by a matrix defining how it should appear on the screen. We could do the multiplication ourselves using the matrix which is defined as a uniform in an include file we included, but this way prevents us from screwing it up. 
+
+And finally we reach our fragment shader. Notice there's a semantic here too. We could have packed our output into a struct, which we do when we render to multiple textures at once, but this shows another way semantics can be used. And finally we end our shader code. Right before the last } we could have added a command defining a custom material editor gui. But the default was good enough for us. 
+
+So how do we add stencil support to this? Well first we need to add `Properties` for all the different stencil enums and masks. These will all be of type `Float` but will not have the uniform variables defined below. They will also have the attribute [HideInInspector] in front of them. 
+
+Next, you can write out your depth and stencil blocks in the pass outside of the hlsl block based on this documentation: [Stencil Shaderlab](https://docs.unity3d.com/2018.1/Documentation/Manual/SL-Stencil.html) Use [_PropertyName] for the values you want to use. Make sure the property defaults are set to whatever your "don't care" objects should use. The enum values match the C# values found at the following: [StencilOp](https://docs.unity3d.com/ScriptReference/Rendering.StencilOp.html) and [CompareFunction](https://docs.unity3d.com/ScriptReference/Rendering.CompareFunction.html) You will probably need to type these into Visual Studio to figure out the actual values. 
+
+If everything goes correctly, the shader should compile and everything should be the same. 
+
+We'll drive these values using OnValidate using the following APIs: [Renderer Overrides](https://docs.unity3d.com/2018.1/Documentation/ScriptReference/Renderer.SetPropertyBlock.html) and [MaterialPropertyBlock](https://docs.unity3d.com/2018.1/Documentation/ScriptReference/MaterialPropertyBlock.html). Note that the string name of the variable is the actual Property variable name, not the display name in quotes in the shader.
+
+I'm going to guess that by this point you can figure out what you need to do to the C# code. If not, read the documentation I linked a little more carefully. And if you are still stuck, let me know what you are stuck with. If you can't answer that question, then stop playing trial and error and start thinking about the problem you are trying to solve.
+
+To test, you'll need a hole-like mesh. Or you can use a quick and dirty trick where you set the shader's culling mode to front face. You'll notice that cutting holes can sometimes expose the hollow insides of other objects. It looks weird, but with the right combination of meshes, looks awesome!
+
+Good luck! Have fun!
 ***
 
 ### Background
