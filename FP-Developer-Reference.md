@@ -322,6 +322,8 @@ So ultimately, Goals 2 and 4 are really just CPU math data problems not at all d
 ***
 
 ### Goal 2
+**During the 2/23/18 GCO meeting, we came up with a powerful algorithm to solve this problem. Skip down below for the solution.**
+
 This goal states out two components: cull and classify. We eventually need several lists of visible objects for the different stages of rendering. We want to separate the opaque objects from the transparent objects. And cutouts are in their own class. We also want to group objects together by material, and distinguish between static and moving geometry. We could pre-filter many of these things by having the renderers add themselves to separate lists from the start, but some of the objects might show up in more than one list, like a glass window on a building making the building have both opaque and transparent parts. So do we cull a master list that contains lists of indices to all the duplicates in the other lists? Don't forget we have to add and remove renderers from these lists at runtime as GameObjects are enabled and disabled. Did you follow that? If so, I will tell you to use a stack to keep track of indices that are empty when elements are removed (by assigning null) so that you aren't shifting items around. Otherwise I think you see this is a fairly complicated problem. Let's break down the rules:
 
 First, we need to talk about state changes. Basically, if we have two sets of objects, one with material A and one with material B, it is faster to draw all the A objects and then all the B objects than to alternate. This is due to the "state change" or the instructions of what and how to draw, changing between every draw call wasting time on both the CPU and GPU. If we have the same mesh with the same material, we can just repeat draw it several times at different locations in one go. We call this "instancing". But there's also a trick we can use for objects that don't move. If all the objects share the same material (even if the mesh data is different), then we can group them together as a single mesh and just draw ranges of triangles rather than the full mesh. We call this "static batching". However, at the same time we want to be drawing objects closer to the camera first because depth testing can save pixel shader invocations. And now this got really complicated again, as we have a lot of materials with a lot of textures and colors and sliders that we want to group and sort and batch and match.
@@ -382,6 +384,119 @@ We'll be using Unity's built-in culling system to handle UI. At that point, we'l
 I suggest having one person focus on the filtering and binning while the other focuses on the frustum culling.
 
 I haven't had the chance to practice with the C# Job system yet so I'll let you fish out your own information on how to use it.
+
+#### The Noodle Solution
+The basic idea of the algorithm is that we can represent the entire classification information as a 64 or 128 bit integer. Then by sorting these integers, we end up with an ordered list of renderers to draw such that we can quickly iterate through and batch the renderers appropriately. The classification IDs are generated either at editor time or at runtime through game logic.
+
+The solution makes heavy use of Unity's C# Job system. Unity provides several container types designed for the C# Job system. I'll refer to these containers as *Native Containers* in the following text.
+
+The algorithm works in three stages for each camera: Cull and filter, Sort the Renderers, and Fill the Command Queues. The first two stages can be run in parallel for each camera and forced complete during the third stage. 
+
+**Stage 0: Data**
+
+First, we keep two lists of renderers: Static and Dynamic. Since most of our cameras in the scene will only want access to dynamic renderers, having this separation can save us having to filter these out. We can either use .Net lists or we can create our own that allows for empty spaces and keeping track of those spaces for faster adding and removal. 
+
+Second, our lists of renderers cannot be accessed inside a C# Job (and thus can't be used in multi-threaded code) which means our access to this array should be minimized as much as possible during rendering. To fix this, we can move the info in our renderers needed for the C# Jobs into Native containers. This is an ECS approach, where our Renderer componenets contain indices into the array with the actual data rather than store it directly. 
+
+We need two different Native containers with different struct types used throughout the algorithm.
+
+```csharp
+public struct FPRenderFilterData
+{
+    // This provides a means to get back to our FPRenderer component.
+    // It might not actually be necessary if we make our algorithm rock-solid.
+    public int index;
+
+    // This provides a means to get to the Noodles in a C# Job
+    public int noodlesStart;
+    public int noodlesCount;
+
+    // This is optional depending on the C# Job execution techniques used.
+    public bool visible;
+
+    // Filter information
+    public int layer;
+
+    // ...
+
+    // Bounds: Can either be UnityEngine.Bounds
+    public Bounds bounds;
+
+    // or a subset
+    public Vector3 minBounds;
+    public Vector3 maxBounds;
+
+    // As a side note, using the early-out plane testing is actually not optimal 
+    // in this algorithm due to the number of potential cameras and additional 
+    // required bandwidth. BVH culling will provide enough optimization for us.
+
+    // BVH data
+    // Whatever BVH data is needed goes here...
+}
+
+public struct FPNoodleData
+{
+    // This index back to the FPRenderer IS necessary.
+    public int index;
+
+    // This will either be 64 or 128 bits split into 2 64 bit numbers.
+    // Needs to be unsigned for sorting to work with encoded enums
+    public ulong noodleKeyA;
+    public ulong noodleKeyB;
+}
+```
+
+**Stage 1: Camera Filtering**
+Culling and sorting is used to cut down the number of objects down as much as possible as fast as possible. It involves 3 steps: course culling, filtering, and fine culling. The coarse culling is optional.
+
+*Step 1: Coarse culling.*
+Coarse culling is where we take whole groups of objects that won't be moving and cull them all at once without having to iterate through the group. This is done using an *axis-aligned bounding volume hierarchy (AA BVH)*. Depending on the implementation, building this could be fairly expensive and slow down our Unity Editor and the work of the level designers. If this is implemented, add a dirty flag that allows this step to be bypassed once an object has been added or removed until the BVH is rebuilt. For performance reasons, the BVH should only be 1 to 3 levels deep.
+
+There's a couple of ways the BVH could be built. One method (and probably the fastest) is to build this right into our static list of objects. Since this is happening either at editor time or once during level load, garbage collection isn't a big concern here. However, the BVH would have to be built into a List or NativeArray (or NativeList once that comes out). If built using a .Net List, be sure to update the mirrored FPRenderFilterData Native container.
+
+At runtime, there should be a FPRenderFilterData in a Native container with a built BVH that can be sent to a C# Job. The job will then parse the BVH given the camera frustum and output only the objects in the bounding volume hierarchies that passed the frustum culling test into a new FPRenderFilterData Native container. If done correctly, less than about 25 frustum tests should be needed to cull 80% of the objects in the objects in the scene.
+
+*Step 2: Filtering*
+A camera may only want to render certain types of objects, such as objects on a certain layer or with a specific type or renderer. At the same time, the camera might want to exclude a particular object. The filter step is a C# Job (or two, see note after step 3) that takes all the camera filters and a FPRenderFilterData Native container of objects containing these filterable properties. It outputs a new FPRenderFilterData Native container with only the objects that passed the filter.
+
+If this process becomes more expensive compared to Step 3, the two steps can be swapped.
+
+*Step 3: Fine Frustum Culling*
+This step uses a C# job (or two) to perform frustum culling on the remaining objects in order to reduce the number of objects to what is visible by the camera. The optimization uses the plane intersection test along all 6 planes. At meetings I have mentioned an optimization in which we keep track of the last failed plane, but the amount of data tracking to actually do that is prohibitive when we have multiple cameras. Instead, if you are really desperate to improve performance, see if you can use some heuristic that can be evaluated in less than 5 multiples and 10 adds.
+
+*Notes on C# Jobs for Steps 2 and 3*
+Steps 2 and 3 can each perform two different processes that can be either combined or separated. The first process determines visibility while the second builds the output Native container. There are performance tradeoffs as to combining or separating the processes and I honestly don't know which is actually faster.
+
+In combining the processes, an element that passes the test is immediately added to the output Native container. This saves Native container space (and consequently bandwidth) at the cost of a branch and having to process the data sequentially.
+
+In separating the processes, each element is first tagged as a pass or fail. Then the elements are iterated over again and for each element tagged "pass", the element is added to the output Native container. This allows the actual testing iteration to use IJobParallelFor (can multi-thread the individual job) and removes a branch divergence away from the test math code, but it comes at a memory cost and having to iterate through each of the elements twice. 
+
+After Step 3, the input to Step 3 can be discarded.
+
+Step 3 can also output a stripped-down version of FPRenderFilterData to save bandwidth.
+
+**Stage 2: Sorting**
+Sorting is used to organize the visible objects such that they can be easily consumed and processed by the GPU. The sorting parameters should be pre-packed into integers called "Noodles" which is what makes this algorithm simple and fast.
+
+We first start off with our FPRenderFilterData Native container and the static FPNoodleData Native container. Using the index ranges in the FPRenderFilterData to index and copy the values out of the static FPNoodleData Native container, we build up a new FPNoodleData Native container which we will apply the sort to. Some of the data might be dynamically altered during this process too. For example, most objects will want to encode how far away they are from the camera. This happens in a C# Job of course. 
+
+As for what sorting algorithm to use, note that log2 n at worst case will be less than 20. So O(n log2 n) algorithms will actually beat out O(kn) algorithms if k > 20 (this is the case for radix sort). Quick sort is probably the best option, but there might be others that are equally valid.
+
+Also, I don't know if we can use recursion directly in a C# Job. However, we can give a job a pre-requisite job that needs to be completed first, so that's cool. We'll need to test this stuff. And if we need to multi-thread this, we can easily separate the most significant bits into buckets, and then sort each of the buckets with a bunch of scheduled jobs, and then finally recombine the buckets with one last job.
+
+Input for sorting is the Native container of noodles, and output is a sorted Native container of noodles. Doesn't matter if the output is the same container or a new one. Use whichever is faster.
+
+**Stage 3: Filling the Commands (Drawing)**
+This stage mostly operates on the main thread, and uses the sorted Native container of noodles as well as direct access to the List of FPRenderers. For each camera, the main thread is going to force the camera's C# Jobs to complete. (Note we don't force all the cameras to complete at once, as some of the later camera jobs can run on helper threads while we fill our commands on the main thread for the current camera.) 
+
+The details of how this command filling works will be handled in later goals. It will use a little bit of polymorphism, some masking, and a ton of batching techniques. It will also be the most heavy main-thread code in our entire system, and we might try to figure out how to multi-thread some of this in the future as Unity evolves.
+
+But for now, there's one more C# Job we need to take care of during this step.
+
+There's two types of cameras in our game: cameras that render data, and cameras that do actual lighting and shading. The latter requires a little bit more information about our renderers that ideally we would like to calculate off the main thread while the main thread is building the CommandBuffers. We need the screenspace bounds for each type of surface material. This involves taking the bounding box of each corner of each rendered object and multiplying it by the camera's view-projection matrix. Then these values need to be min and maxed in 2D for each surface material that the object uses.
+
+We'll have to discuss how we want to obtain the surface materials and handle this task in person.
+
 ***
 
 ### Goal 2.5 - Fun with stencils
