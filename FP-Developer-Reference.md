@@ -12,7 +12,7 @@ Our main objective is to build a system that can scale down to integrated graphi
 #### Implementation
 Our solution is heavily based off of the work of Hawar Doghramachi and Jean-Normand Bucci in GPU Zen V.01. The technique is referred to as Deferred+ and completely decouples geometry from surface information by storing only the screen-space geometry data in the GBuffers. This drastically reduces texturing overdraw (a problem with traditional deferred rendering) yet still benefits from reducing the lighting calculations to the visible pixels. However, where our approach differs is that we will be doing all culling, batching, and cluster light assignments on the CPU utilizing Unity's new C# job system. Because material information needs to be separated from the rendered objects, all objects have to be drawn via command buffers rather than through the traditional SRP API. This will likely be a major performance loss at first, but will improve with the addition of the burst compiler and will allow more aggressive LOD solutions and ECS design optimizations in the future.
 
-#### Features
+#### Target Features
 We hope to reach equal or superior rendering quality to Unity's HD pipeline. This includes:
 * Camera Relative Rendering
     * Unlike HD, we can actually support this CPU-side
@@ -33,6 +33,12 @@ We hope to reach equal or superior rendering quality to Unity's HD pipeline. Thi
     * Unity's Shader Graph
     * Texture array packing
     * **Does not support layered multi-UV texturing!**
+* Visual Effects
+    * Phenomenological Transparency
+    * Distortion
+    * GPU Particles
+    * GPU Particle Lights (maybe)
+    * TressFX Integration
 * Unity's Post-Processing Stack V2 Integration
 * Course Pixel Rasterization 
 * Separate Stencil Buffers for geometry and materials
@@ -55,7 +61,7 @@ There are some downsides to this system that should be made note of.
     * Detail textures are really tough (except when triplanar texturing is used). Possible solutions:
          * Volume-encoded UVs (tough to author, but completely eliminate problem and reduce bandwidth)
          * Dependent UV texture (untested)
-         * Re-rasterize nearby objects (similar to clustered forward with depth prepass)
+         * Re-rasterize or early shade nearby objects (similar to clustered forward with or without depth prepass)
     * Splat particles can't work in lightmap space
 * No MSAA (used for course pixel rasterization instead)
 * Not great out-of-the-box performance for consoles (may improve in time)
@@ -120,6 +126,7 @@ Nothing here yet! (Coming Soon™)
 
    * Use a set of forward passes for transparency.
    * Note this does not include alpha testing.
+   * Implement Phenomenological Transparency Algorithm.
    * Add distortion support.
    * Add shader models which take advantage of transparency properties.
 
